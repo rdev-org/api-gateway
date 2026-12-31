@@ -1,8 +1,12 @@
 package routers
 
 import (
-	"github.com/go-chi/chi/middleware"
+	"log"
+	"net/http"
+	"time"
+
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/rdev-org/api-gateway/handler/users"
 	pb "github.com/rdev-org/contracts/pb/users"
 )
@@ -11,28 +15,42 @@ type Router struct {
 	Authentication pb.AuthenticationClient
 }
 
-func NewRouter(r Router) *Router {
+func NewRouter(r *Router) *Router {
 	return &Router{
 		Authentication: r.Authentication,
 	}
 }
 
 func (rt *Router) RegisterRoutes() *chi.Mux {
-	router := chi.NewRouter()
+	r := chi.NewRouter()
 
-	router.Use(middleware.Logger)
-	router.Use(middleware.Recoverer)
-	router.Use(middleware.Heartbeat("/health"))
+	r.Use(middleware.RequestID)
+	r.Use(middleware.Recoverer)
+	r.Use(middleware.Timeout(10 * time.Second))
 
-	router.Route("/api/v1", func(subRouter chi.Router) {
-		rt.RegisterAuthenticationHandler(subRouter)
+	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
 	})
 
-	return router
+	r.Route("/api/v1", func(sub chi.Router) {
+		rt.RegisterAuthenticationRoutes(sub)
+	})
+
+	return r
 }
 
-func (rt *Router) RegisterAuthenticationHandler(r chi.Router) {
-	h := users.NewAuthenticationHandler(rt.Authentication)
+func (rt *Router) RegisterAuthenticationRoutes(r chi.Router) {
+	if rt.Authentication == nil {
+		log.Println("[Router] warning: authentication client is nil; skipping /login route")
+		return
+	}
+
+	h, err := users.NewAuthenticationHandler(rt.Authentication)
+	if err != nil {
+		log.Printf("[Router] failed to init authentication handler: %v", err)
+		return
+	}
 
 	r.Post("/login", h.Login)
 }

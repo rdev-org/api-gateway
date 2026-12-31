@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
+	"net"
 
 	"github.com/rdev-org/api-gateway/config"
 	"github.com/rdev-org/api-gateway/container"
@@ -15,8 +17,20 @@ func main() {
 		log.Fatalf("[Main] error loading config: %v\n", err)
 	}
 
-	c := container.NewContainer()
+	ctx := context.Background()
 
-	addr := fmt.Sprintf("%s:%s", cfg.Host, cfg.Port)
-	app.RunApi(addr, c.Routes)
+	c := container.MustNewContainer(ctx, cfg)
+
+	addr := net.JoinHostPort(c.Host, c.Port)
+	err = app.RunApi(addr, c.Routes, app.Options{
+		OnShutdown: func(context.Context) error {
+			if err := c.Close(); err != nil {
+				return fmt.Errorf("close container: %w", err)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		log.Fatalf("API gateway exited with error: %v", err)
+	}
 }

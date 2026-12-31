@@ -2,8 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log"
 	"time"
 
 	pb "github.com/rdev-org/contracts/pb/users"
@@ -13,34 +13,66 @@ import (
 )
 
 type UserService struct {
-	Conn *grpc.ClientConn
+	conn *grpc.ClientConn
 	Auth pb.AuthenticationClient
 }
 
-func SetUserService(url string) (UserService, error) {
-	conn, err := grpc.NewClient(url, grpc.WithTransportCredentials(insecure.NewCredentials()))
+type UserServiceOptions struct {
+	WaitForReady bool
+	ReadyTimeout time.Duration
+	DialOptions  []grpc.DialOption
+}
+
+func NewUserService(ctx context.Context, target string, opts UserServiceOptions) (*UserService, error) {
+	dialOpts := []grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	}
+	dialOpts = append(dialOpts, opts.DialOptions...)
+
+	conn, err := grpc.NewClient(target, dialOpts...)
 	if err != nil {
-		log.Fatalf("failed to connect to user service: %v", err)
+		return nil, fmt.Errorf("create user service client: %w", err)
 	}
 
-	conn.Connect()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	if opts.WaitForReady {
+		timeout := opts.ReadyTimeout
+		if timeout <= 0 {
+			timeout = 3 * time.Second
+		}
+		if err := waitUntilReady(ctx, conn, timeout); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("user service at %s not ready: %w", target, err)
+		}
+	}
+
+	return &UserService{
+		conn: conn,
+		Auth: pb.NewAuthenticationClient(conn),
+	}, nil
+}
+
+func (s *UserService) Close() error {
+	if s == nil || s.conn == nil {
+		return nil
+	}
+	return s.conn.Close()
+}
+
+func waitUntilReady(ctx context.Context, conn *grpc.ClientConn, timeout time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	conn.Connect()
 	for {
 		state := conn.GetState()
 		if state == connectivity.Ready {
-			break
+			return nil
 		}
-
-		if !conn.WaitForStateChange(ctx, state) {
-			conn.Close()
-			return UserService{}, fmt.Errorf("timeout: user service at %s is unreachable (state: %v)", url, state)
+		if state == connectivity.Shutdown {
+			return errors.New("connection shut down")
+		}
+		if !conn.WaitForStateChange(waitCtx, state) {
+			return fmt.Errorf("timed out waiting for ready state (last state: %s)", state)
 		}
 	}
-
-	return UserService{
-		Conn: conn,
-		Auth: pb.NewAuthenticationClient(conn),
-	}, nil
 }
